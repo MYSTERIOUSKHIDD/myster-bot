@@ -1,0 +1,16 @@
+
+{
+  "name": "myster-bot",
+  "version": "1.0.0",
+  "description": "Myster Bot WhatsApp Assistant",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "latest",
+    "pino": "latest",
+    "qrcode-terminal": "latest",
+    "dotenv": "latest"
+  }
+}
