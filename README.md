@@ -18,6 +18,12 @@ MYSTER BOT is a modular Node.js WhatsApp automation bot built with `@whiskeysock
 5. Add the environment variables below.
 6. Deploy the project. The generated service domain provides `/health` and `/`.
 
+Railway deployment settings are in `railway.json`: it builds with Nixpacks, runs
+`npm start`, and checks `/health`. If `myster-bot` is missing from Railway's
+repository picker, make sure Railway's GitHub App is installed for the
+`MYSTERIOUSKHIDD` account and has access to this repository, then refresh the
+picker.
+
 Recommended volume mount path:
 
 ```text
