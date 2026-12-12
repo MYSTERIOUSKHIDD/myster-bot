@@ -5,4 +5,5 @@ node_modules/
 auth/
 auth_info/
 data/
+SESSION_ID
 *.log

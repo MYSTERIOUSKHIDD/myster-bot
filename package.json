@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node index.js",
     "check": "node --check index.js && find src -name '*.js' -exec node --check {} \\;",
-    "test": "npm run check"
+    "test": "npm run check && node --test"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.2.1",
