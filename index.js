@@ -24,8 +24,10 @@ let pairingSession = {
   qr: null,
   connected: false,
   pairingCodeRequested: false,
-  pairingCode: null
+  pairingCode: null,
+  qrVersion: 0
 };
+let pairingQrVersion = 0;
 
 const pairingPage = `<!doctype html>
 <html lang="en">
@@ -54,11 +56,11 @@ const pairingPage = `<!doctype html>
     </form>
     <section id="options" hidden>
       <p>Choose how to link the bot's WhatsApp account:</p>
-      <button id="showQr" type="button">Scan QR code</button>
-      <button id="showPair" type="button">Generate pairing code</button>
+      <button id="showQr" type="button">View / scan QR code</button>
+      <button id="showPair" type="button">Get 8-character pairing code</button>
     </section>
     <form id="phoneForm" hidden>
-      <label for="phone">WhatsApp number with country code</label>
+      <label for="phone">WhatsApp number with country code (8 to 15 digits)</label>
       <input id="phone" type="tel" inputmode="tel" placeholder="15551234567" required>
       <button type="submit">Generate code</button>
     </form>
@@ -76,6 +78,8 @@ const pairingPage = `<!doctype html>
     const pairingCode = document.getElementById("pairingCode");
     const result = document.getElementById("result");
     let token = "";
+    let activeMode = "";
+    let displayedQrVersion = -1;
 
     async function request(url, fetchOptions = {}) {
       const response = await fetch(url, {
@@ -109,7 +113,7 @@ const pairingPage = `<!doctype html>
           pairingCode.textContent = status.pairingCode;
           pairingCode.hidden = false;
           phoneForm.hidden = true;
-          result.textContent = "Enter this code in WhatsApp > Linked devices > Link with phone number.";
+          result.textContent = "Enter this 8-character code in WhatsApp > Linked devices > Link with phone number.";
         } else if (status.ready) {
           options.hidden = false;
           result.textContent = "";
@@ -120,6 +124,38 @@ const pairingPage = `<!doctype html>
       } catch (error) {
         result.textContent = error.message;
       }
+    }
+
+    async function refreshQr() {
+      if (activeMode !== "qr") return;
+      try {
+        const status = await request("/api/pairing/status");
+        if (status.connected) {
+          qrImage.hidden = true;
+          result.textContent = "The bot is already connected to WhatsApp.";
+          return;
+        }
+        if (status.pairingCode) {
+          qrImage.hidden = true;
+          pairingCode.textContent = status.pairingCode;
+          pairingCode.hidden = false;
+          result.textContent = "Enter this 8-character code in WhatsApp > Linked devices > Link with phone number.";
+          return;
+        }
+        if (!status.ready) {
+          qrImage.hidden = true;
+          result.textContent = "Waiting for a QR code from WhatsApp...";
+        } else if (status.qrVersion !== displayedQrVersion) {
+          const body = await request("/api/pairing/qr");
+          qrImage.src = body.image;
+          qrImage.hidden = false;
+          displayedQrVersion = status.qrVersion;
+          result.textContent = "Scan with WhatsApp > Linked devices > Link a device. The QR refreshes automatically.";
+        }
+      } catch (error) {
+        result.textContent = error.message;
+      }
+      if (activeMode === "qr") window.setTimeout(refreshQr, 1500);
     }
 
     accessForm.addEventListener("submit", async event => {
@@ -135,20 +171,16 @@ const pairingPage = `<!doctype html>
     });
 
     document.getElementById("showQr").addEventListener("click", async () => {
+      activeMode = "qr";
+      displayedQrVersion = -1;
       qrImage.hidden = true;
       pairingCode.hidden = true;
       result.textContent = "Loading QR code...";
-      try {
-        const body = await request("/api/pairing/qr");
-        qrImage.src = body.image;
-        qrImage.hidden = false;
-        result.textContent = "Scan this QR code from WhatsApp > Linked devices > Link a device.";
-      } catch (error) {
-        result.textContent = error.message;
-      }
+      await refreshQr();
     });
 
     document.getElementById("showPair").addEventListener("click", () => {
+      activeMode = "code";
       qrImage.hidden = true;
       pairingCode.hidden = true;
       phoneForm.hidden = false;
@@ -158,6 +190,7 @@ const pairingPage = `<!doctype html>
 
     phoneForm.addEventListener("submit", async event => {
       event.preventDefault();
+      activeMode = "code";
       pairingCode.hidden = true;
       result.textContent = "Generating pairing code...";
       try {
@@ -169,7 +202,7 @@ const pairingPage = `<!doctype html>
         pairingCode.hidden = false;
         options.hidden = true;
         phoneForm.hidden = true;
-        result.textContent = "Enter this code in WhatsApp > Linked devices > Link with phone number.";
+        result.textContent = "Enter this 8-character code in WhatsApp > Linked devices > Link with phone number.";
       } catch (error) {
         result.textContent = error.message;
       }
@@ -208,7 +241,8 @@ app.get("/api/pairing/status", authorizePairing, (_req, res) => {
   res.set("Cache-Control", "no-store").json({
     ready: Boolean(pairingSession.qr && !pairingSession.connected && !pairingSession.pairingCodeRequested),
     connected: pairingSession.connected,
-    pairingCode: pairingSession.pairingCode
+    pairingCode: pairingSession.pairingCode,
+    qrVersion: pairingSession.qrVersion
   });
 });
 
@@ -282,7 +316,8 @@ async function startBot() {
     qr: null,
     connected: false,
     pairingCodeRequested: false,
-    pairingCode: null
+    pairingCode: null,
+    qrVersion: 0
   };
   pairingSession = session;
 
@@ -294,15 +329,21 @@ async function startBot() {
 
     if (qr) {
       session.qr = qr;
+      session.qrVersion = ++pairingQrVersion;
       console.log("WhatsApp login QR generated.");
       qrcode.generate(qr, { small: true });
     }
 
-    if (qr && config.pairingCode && config.ownerPhone && !config.pairingPageToken) {
+    if (qr && config.pairingCode && config.ownerPhone &&
+        !config.pairingPageToken && !session.pairingCodeRequested) {
+      session.pairingCodeRequested = true;
       try {
         const code = await sock.requestPairingCode(config.ownerPhone);
+        session.qr = null;
+        session.pairingCode = code;
         console.log(`Pairing code: ${code}`);
       } catch (error) {
+        session.pairingCodeRequested = false;
         console.error("Pairing-code request failed:", error.message);
       }
     }
