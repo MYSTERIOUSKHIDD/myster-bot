@@ -1,16 +1,25 @@
 
 {
   "name": "myster-bot",
-  "version": "1.0.0",
-  "description": "Myster Bot WhatsApp Assistant",
+  "version": "2.0.0",
+  "description": "MYSTER BOT - modular WhatsApp automation bot",
   "main": "index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "check": "node --check index.js && find src -name '*.js' -exec node --check {} \\;",
+    "test": "npm run check"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "latest",
-    "pino": "latest",
-    "qrcode-terminal": "latest",
-    "dotenv": "latest"
+    "@whiskeysockets/baileys": "^7.2.1",
+    "dotenv": "^17.2.3",
+    "express": "^5.1.0",
+    "pino": "^10.1.0",
+    "qrcode-terminal": "^0.12.0",
+    "ytdl-core": "^4.11.5",
+    "youtube-sr": "^4.3.12"
   }
 }

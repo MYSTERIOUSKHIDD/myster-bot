@@ -1,89 +1,90 @@
+require("dotenv").config();
 
+const express = require("express");
+const pino = require("pino");
 const {
   default: makeWASocket,
   useMultiFileAuthState,
-  DisconnectReason
+  DisconnectReason,
+  fetchLatestBaileysVersion
 } = require("@whiskeysockets/baileys");
+const qrcode = require("qrcode-terminal");
 
-const pino = require("pino");
+const config = require("./src/config");
+const BotStore = require("./src/store");
+const { registerHandlers } = require("./src/handlers");
+
+const app = express();
+app.get("/", (_req, res) => res.status(200).json({
+  name: "MYSTER BOT",
+  status: "running",
+  connected: Boolean(global.mysterBotConnected)
+}));
+app.get("/health", (_req, res) => res.status(200).send("OK"));
+app.listen(config.port, () => {
+  console.log(`MYSTER BOT health server listening on port ${config.port}`);
+});
+
+const store = new BotStore(config.dataDir);
 
 async function startBot() {
-  const { state, saveCreds } =
-    await useMultiFileAuthState("./auth_info");
+  const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
+  const { version } = await fetchLatestBaileysVersion();
 
   const sock = makeWASocket({
     auth: state,
-    logger: pino({ level: "silent" }),
-    browser: ["MYSTER BOT", "Chrome", "1.0.0"]
+    version,
+    logger: pino({ level: config.logLevel }),
+    browser: ["MYSTER BOT", "Chrome", "1.0.0"],
+    markOnlineOnConnect: config.markOnline,
+    syncFullHistory: false
   });
 
   sock.ev.on("creds.update", saveCreds);
+  registerHandlers(sock, store, config);
 
-  sock.ev.on("connection.update", (update) => {
+  sock.ev.on("connection.update", async update => {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
-      console.log("Scan the QR code using WhatsApp Linked Devices.");
-      require("qrcode-terminal").generate(qr, { small: true });
+      console.log("WhatsApp login QR generated.");
+      qrcode.generate(qr, { small: true });
+    }
+
+    if (qr && config.pairingCode && config.ownerPhone) {
+      try {
+        const code = await sock.requestPairingCode(config.ownerPhone);
+        console.log(`Pairing code: ${code}`);
+      } catch (error) {
+        console.error("Pairing-code request failed:", error.message);
+      }
     }
 
     if (connection === "open") {
-      console.log("MYSTER BOT CONNECTED!");
+      global.mysterBotConnected = true;
+      console.log("MYSTER BOT connected to WhatsApp.");
     }
 
     if (connection === "close") {
-      const code = lastDisconnect?.error?.output?.statusCode;
+      global.mysterBotConnected = false;
+      const statusCode = lastDisconnect?.error?.output?.statusCode;
+      const shouldReconnect =
+        statusCode !== DisconnectReason.loggedOut &&
+        statusCode !== DisconnectReason.multideviceMismatch;
 
-      if (code !== DisconnectReason.loggedOut) {
-        startBot();
+      if (shouldReconnect) {
+        const delay = Math.min(config.reconnectBaseMs * (store.reconnects + 1), 30000);
+        store.reconnects += 1;
+        console.log(`Connection closed (${statusCode ?? "unknown"}). Reconnecting in ${delay}ms.`);
+        setTimeout(startBot, delay);
       } else {
-        console.log("Session logged out. Relink WhatsApp.");
-      }
-    }
-  });
-
-  sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
-
-    for (const msg of messages) {
-      if (!msg.message || msg.key.fromMe) continue;
-
-      const jid = msg.key.remoteJid;
-      if (!jid || jid === "status@broadcast") continue;
-
-      const text =
-        msg.message.conversation ||
-        msg.message.extendedTextMessage?.text || "";
-
-      const command = text.trim().toLowerCase();
-
-      if (command === ".ping") {
-        await sock.sendMessage(jid, {
-          text: "🐆 MYSTER BOT is online!"
-        });
-      }
-
-      else if (command === ".menu") {
-        await sock.sendMessage(jid, {
-          text: `🐆 MYSTER BOT
-
-Available commands:
-
-.ping - Check bot status
-.menu - Show commands
-.alive - Check if bot is active
-
-More features coming soon!`
-        });
-      }
-
-      else if (command === ".alive") {
-        await sock.sendMessage(jid, {
-          text: "MYSTER BOT is alive and running! 🐆"
-        });
+        console.error("WhatsApp session ended. Delete the auth directory to relink.");
       }
     }
   });
 }
 
-startBot().catch(console.error);
+startBot().catch(error => {
+  console.error("Fatal startup error:", error);
+  process.exit(1);
+});
