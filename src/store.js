@@ -11,6 +11,11 @@ class BotStore {
     this.antiLinkEnabled = new Map();
     this.messageCache = new Map();
     this.statusCache = new Map();
+    this.stats = {
+      messages: 0,
+      commands: 0,
+      startedAt: Date.now()
+    };
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.load();
   }
@@ -22,6 +27,8 @@ class BotStore {
       this.restoreMap(this.aiEnabled, state.aiEnabled);
       this.restoreMap(this.welcomeEnabled, state.welcomeEnabled);
       this.restoreMap(this.antiLinkEnabled, state.antiLinkEnabled);
+      this.stats.messages = Number(state.stats?.messages) || 0;
+      this.stats.commands = Number(state.stats?.commands) || 0;
     } catch (error) {
       console.error("Could not read bot settings:", error.message);
     }
@@ -36,9 +43,28 @@ class BotStore {
     const state = {
       aiEnabled: Object.fromEntries(this.aiEnabled),
       welcomeEnabled: Object.fromEntries(this.welcomeEnabled),
-      antiLinkEnabled: Object.fromEntries(this.antiLinkEnabled)
+      antiLinkEnabled: Object.fromEntries(this.antiLinkEnabled),
+      stats: {
+        messages: this.stats.messages,
+        commands: this.stats.commands
+      }
     };
     fs.writeFileSync(this.settingsPath, JSON.stringify(state, null, 2));
+  }
+
+  recordMessage(isCommand) {
+    this.stats.messages += 1;
+    if (isCommand) this.stats.commands += 1;
+    if (this.stats.messages % 25 === 0) this.save();
+  }
+
+  getStats() {
+    return {
+      messages: this.stats.messages,
+      commands: this.stats.commands,
+      uptimeSeconds: Math.floor((Date.now() - this.stats.startedAt) / 1000),
+      reconnects: this.reconnects
+    };
   }
 
   setMapValue(map, key, value) {

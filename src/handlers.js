@@ -4,6 +4,7 @@ const ytdl = require("ytdl-core");
 const { getText, isUrl, saveMedia, isOwner, isJidGroup, jidNormalizedUser } = require("./utils");
 const { replyWithAi } = require("./services/ai");
 const mediaService = require("./services/media");
+const PluginManager = require("./plugin-manager");
 
 function menu(config) {
   return `╔═══〔 ${config.botName} 🐆 〕═══╗
@@ -12,26 +13,32 @@ function menu(config) {
 • .menu — Show this menu
 • .ping — Test bot response
 • .alive — Bot status
+• .myster — About MYSTER BOT
 • .owner — Owner information
 • .ai on/off — Toggle AI replies
 
 🎵 MEDIA
 • .play <name> — Search and send audio
-• .video <name> — Search and send video link
+• .video <name> — Search and send a short video
 
 👥 GROUP
 • .groupinfo — Group details
 • .welcome on/off — Toggle welcome/leave messages
+• .antilink on/off — Toggle anti-link protection
 • .kick @user — Remove mentioned member
 • .promote @user — Promote mentioned member
 • .demote @user — Demote mentioned member
+• .lock / .unlock — Restrict group settings
 
-📱 STATUS
-• .savestatus — Save the latest viewed status
-• .status — Status feature information
+📱 STATUS · OWNER DM
+• .savestatus — Get the latest saved status path
+• .status — View the latest saved status
+• .statusreact <emoji> — React to the latest status
 
 ⚙️ MODE
-• PUBLIC_MODE and owner settings are controlled through Railway variables.
+• .stats — Bot activity statistics (owner)
+• .plugins — List plugins / reload (owner)
+• .sessionid — Show the private session reference (owner)
 
 ╚════════════════════════════╝`;
 }
@@ -53,20 +60,32 @@ function mentions(message) {
   return message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
 }
 
-async function streamBuffer(url) {
+async function streamBuffer(url, filter, maxBytes = 20 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    const stream = ytdl(url, { filter: "audioonly", quality: "highestaudio" });
+    let size = 0;
+    const stream = ytdl(url, {
+      filter,
+      quality: filter === "audioonly" ? "highestaudio" : "highest"
+    });
     stream.on("data", chunk => {
       chunks.push(chunk);
-      if (Buffer.concat(chunks).length > 20 * 1024 * 1024) stream.destroy(new Error("Audio exceeds 20 MB."));
+      size += chunk.length;
+      if (size > maxBytes) {
+        stream.destroy(new Error(`Media exceeds ${Math.floor(maxBytes / (1024 * 1024))} MB.`));
+      }
     });
     stream.on("end", () => resolve(Buffer.concat(chunks)));
     stream.on("error", reject);
   });
 }
 
-function registerHandlers(sock, store, config) {
+function latestStatus(store) {
+  const statuses = [...store.statusCache.values()];
+  return statuses.at(-1);
+}
+
+function registerHandlers(sock, store, config, pluginManager = new PluginManager(path.join(__dirname, "plugins")), sessionId = "") {
   sock.ev.on("messages.upsert", async event => {
     if (event.type !== "notify") return;
 
@@ -78,18 +97,21 @@ function registerHandlers(sock, store, config) {
         : jidNormalizedUser(message.key.participant || jid);
 
       if (jid === "status@broadcast") {
-        if (config.saveStatuses) {
-          const content = message.message;
-          const mediaType = content.imageMessage ? "image" :
-            content.videoMessage ? "video" :
-            content.audioMessage ? "audio" : null;
-          if (mediaType) {
-            try {
-              const saved = await saveMedia(content, mediaType, config.statusDir, sender || "status");
-              if (saved) store.statusCache.set(jid, { message, saved });
-            } catch (error) {
-              console.error("Could not save status:", error.message);
-            }
+        const content = message.message;
+        const mediaType = content.imageMessage ? "image" :
+          content.videoMessage ? "video" :
+          content.audioMessage ? "audio" : null;
+        const status = { message, saved: null, mediaType, text: getText(content) };
+        store.statusCache.set(message.key.id || `${sender}-${Date.now()}`, status);
+        while (store.statusCache.size > 50) {
+          store.statusCache.delete(store.statusCache.keys().next().value);
+        }
+
+        if (config.saveStatuses && mediaType) {
+          try {
+            status.saved = await saveMedia(content, mediaType, config.statusDir, sender || "status");
+          } catch (error) {
+            console.error("Could not save status:", error.message);
           }
         }
         continue;
@@ -99,6 +121,7 @@ function registerHandlers(sock, store, config) {
 
       const text = getText(message.message).trim();
       if (!text) continue;
+      store.recordMessage(text.startsWith("."));
 
       store.messageCache.set(message.key.id, message);
       if (store.messageCache.size > 500) {
@@ -127,6 +150,31 @@ function registerHandlers(sock, store, config) {
               ? `👑 Owner: wa.me/${config.ownerNumber.split("@")[0]}`
               : "👑 Owner number is not configured."
           });
+        } else if (commandName === ".stats") {
+          if (!owner) throw new Error("Only the bot owner can view bot statistics.");
+          const stats = store.getStats();
+          await sock.sendMessage(jid, {
+            text: `📊 *${config.botName} statistics*\nMessages: ${stats.messages}\nCommands: ${stats.commands}\nUptime: ${Math.floor(stats.uptimeSeconds / 3600)}h ${Math.floor((stats.uptimeSeconds % 3600) / 60)}m\nReconnects: ${stats.reconnects}\nConnection: ${global.mysterBotConnected ? "connected" : "disconnected"}`
+          });
+        } else if (commandName === ".sessionid") {
+          if (!owner) throw new Error("Only the bot owner can view the session reference.");
+          if (isJidGroup(jid)) throw new Error("Use .sessionid in a private chat with MYSTER BOT.");
+          await sock.sendMessage(jid, {
+            text: `🔐 Private session reference: ${sessionId}\nThis is not the WhatsApp authentication data.`
+          });
+        } else if (commandName === ".plugins") {
+          if (!owner) throw new Error("Only the bot owner can manage plugins.");
+          if (query.toLowerCase() === "reload") {
+            const loaded = pluginManager.reload();
+            await sock.sendMessage(jid, { text: `✅ Reloaded ${loaded.length} plugin command(s).` });
+          } else {
+            const loaded = pluginManager.list();
+            await sock.sendMessage(jid, {
+              text: loaded.length
+                ? `🧩 *Loaded plugin commands*\n${loaded.map(plugin => `• .${plugin.command} — ${plugin.plugin}`).join("\n")}\n\nUse .plugins reload to reload.`
+                : "🧩 No plugin commands are installed. Use .plugins reload after adding trusted plugins."
+            });
+          }
         } else if (commandName === ".ai" && lower.startsWith(".ai ")) {
           if (!owner) {
             await sock.sendMessage(jid, { text: "❌ Only the bot owner can change AI settings." });
@@ -173,7 +221,7 @@ function registerHandlers(sock, store, config) {
           const result = await mediaService.search(query);
           const url = result.url;
           await sock.sendMessage(jid, { text: `🔎 Found: *${result.title}*\n${url}\nDownloading audio...` });
-          const buffer = await streamBuffer(url);
+          const buffer = await streamBuffer(url, "audioonly");
           await sock.sendMessage(jid, {
             audio: buffer,
             mimetype: "audio/mpeg",
@@ -182,17 +230,64 @@ function registerHandlers(sock, store, config) {
         } else if (commandName === ".video") {
           if (!query) throw new Error("Usage: .video video name");
           const result = await mediaService.search(query);
+          await sock.sendMessage(jid, { text: `🎬 Found: *${result.title}*\nDownloading video (20 MB maximum)...` });
+          const buffer = await streamBuffer(
+            result.url,
+            format => format.hasAudio && format.hasVideo && format.container === "mp4"
+          );
           await sock.sendMessage(jid, {
-            text: `🎬 *${result.title}*\n${result.duration ? `Duration: ${result.duration}\n` : ""}${result.url}`
+            video: buffer,
+            mimetype: "video/mp4",
+            fileName: `${result.title}.mp4`,
+            caption: result.duration ? `🎬 ${result.title} · ${result.duration}` : `🎬 ${result.title}`
           });
         } else if (commandName === ".savestatus") {
-          const latest = store.statusCache.get(jid);
+          if (!owner || isJidGroup(jid)) throw new Error("Status files are available to the owner in a private chat only.");
+          const latest = latestStatus(store);
           if (!latest?.saved) throw new Error("View a status first, or status saving is disabled.");
           await sock.sendMessage(jid, { text: `💾 Status saved locally:\n${latest.saved}` });
         } else if (commandName === ".status") {
+          if (!owner || isJidGroup(jid)) throw new Error("Status viewing is available to the owner in a private chat only.");
+          const latest = latestStatus(store);
+          if (!latest) {
+            throw new Error("No saved status is available. Status privacy and account delivery determine what MYSTER BOT can view.");
+          }
+          if (latest.text && !latest.mediaType) {
+            await sock.sendMessage(jid, { text: `📱 Latest status:\n${latest.text}` });
+            continue;
+          }
+          if (!latest.saved || !fs.existsSync(latest.saved)) {
+            throw new Error("Status media saving is disabled or this status could not be saved.");
+          }
+          if (fs.statSync(latest.saved).size > 20 * 1024 * 1024) {
+            throw new Error("The latest saved status is too large to forward (20 MB maximum).");
+          }
+          const media = fs.readFileSync(latest.saved);
+          const mime = latest.message.message[`${latest.mediaType}Message`]?.mimetype ||
+            (latest.mediaType === "image" ? "image/jpeg" : latest.mediaType === "video" ? "video/mp4" : "audio/mpeg");
           await sock.sendMessage(jid, {
-            text: "📱 Status support depends on WhatsApp privacy and Baileys events. MYSTER BOT saves eligible received statuses to the persistent data volume."
+            [latest.mediaType]: media,
+            mimetype: mime,
+            caption: `📱 Latest saved status · @${(latest.message.key.participant || "").split("@")[0]}`,
+            mentions: [latest.message.key.participant].filter(Boolean)
           });
+        } else if (commandName === ".statusreact") {
+          if (!owner || isJidGroup(jid)) throw new Error("Status reactions are available to the owner in a private chat only.");
+          const latest = latestStatus(store);
+          if (!latest) throw new Error("No status is available to react to.");
+          const emoji = query || "❤️";
+          if (Array.from(emoji).length > 8) throw new Error("Provide one short reaction emoji.");
+          await sock.sendMessage("status@broadcast", {
+            react: { text: emoji, key: latest.message.key }
+          });
+          await sock.sendMessage(jid, { text: `✅ Reacted to the latest status with ${emoji}.` });
+        } else if ([".lock", ".unlock"].includes(commandName)) {
+          if (!isJidGroup(jid)) throw new Error("This command only works in groups.");
+          const admin = await getAdminState(sock, jid, sender);
+          if (!admin.senderAdmin && !owner) throw new Error("Only group admins can use this command.");
+          if (!admin.botAdmin) throw new Error("Make MYSTER BOT a group admin first.");
+          await sock.groupSettingUpdate(jid, commandName === ".lock" ? "locked" : "unlocked");
+          await sock.sendMessage(jid, { text: `✅ Group settings ${commandName === ".lock" ? "locked" : "unlocked"}.` });
         } else if (commandName.startsWith(".antilink")) {
           if (!isJidGroup(jid)) throw new Error("This command only works in groups.");
           if (!owner) {
@@ -207,19 +302,35 @@ function registerHandlers(sock, store, config) {
             await sock.sendMessage(jid, { text: "Usage: .antilink on or .antilink off" });
           }
         } else {
-          const isGroup = isJidGroup(jid);
-          const aiEnabled = store.aiEnabled.has(jid)
-            ? store.aiEnabled.get(jid)
-            : config.aiEnabled;
-          if (!isGroup && aiEnabled) {
-            const answer = await replyWithAi(config, text);
-            await sock.sendMessage(jid, { text: answer });
-          } else if (isGroup && aiEnabled) {
-            const botMentioned = (message.message.extendedTextMessage?.contextInfo?.mentionedJid || [])
-              .some(id => jidNormalizedUser(id) === jidNormalizedUser(sock.user.id));
-            if (botMentioned) {
+          const pluginHandled = commandName.startsWith(".") && await pluginManager.execute(commandName.slice(1), {
+            sock,
+            store,
+            config,
+            message,
+            jid,
+            sender,
+            command: commandName,
+            args,
+            query,
+            owner
+          });
+          if (!pluginHandled && commandName.startsWith(".")) {
+            await sock.sendMessage(jid, { text: `❓ Unknown command: ${commandName}. Use .menu to see available commands.` });
+          } else if (!pluginHandled) {
+            const isGroup = isJidGroup(jid);
+            const aiEnabled = store.aiEnabled.has(jid)
+              ? store.aiEnabled.get(jid)
+              : config.aiEnabled;
+            if (!isGroup && aiEnabled) {
               const answer = await replyWithAi(config, text);
-              await sock.sendMessage(jid, { text: answer, mentions: [sender] });
+              await sock.sendMessage(jid, { text: answer });
+            } else if (isGroup && aiEnabled) {
+              const botMentioned = (message.message.extendedTextMessage?.contextInfo?.mentionedJid || [])
+                .some(id => jidNormalizedUser(id) === jidNormalizedUser(sock.user.id));
+              if (botMentioned) {
+                const answer = await replyWithAi(config, text);
+                await sock.sendMessage(jid, { text: answer, mentions: [sender] });
+              }
             }
           }
         }

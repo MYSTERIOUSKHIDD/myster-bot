@@ -1,5 +1,7 @@
 require("dotenv").config();
 
+const fs = require("fs");
+const path = require("path");
 const express = require("express");
 const pino = require("pino");
 const { timingSafeEqual } = require("crypto");
@@ -14,15 +16,21 @@ const qrcode = require("qrcode-terminal");
 
 const config = require("./src/config");
 const BotStore = require("./src/store");
+const { ensureSessionId } = require("./src/session-id");
+const PluginManager = require("./src/plugin-manager");
 const { registerHandlers } = require("./src/handlers");
 
 const app = express();
 app.use(express.json({ limit: "1kb" }));
+const store = new BotStore(config.dataDir);
+const sessionId = ensureSessionId(config.dataDir);
+const pluginManager = new PluginManager(path.join(__dirname, "src", "plugins"));
 
 let pairingSession = {
   sock: null,
   qr: null,
   connected: false,
+  connectionState: "starting",
   pairingCodeRequested: false,
   pairingCode: null,
   qrVersion: 0
@@ -36,19 +44,35 @@ const pairingPage = `<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MYSTER BOT pairing</title>
   <style>
-    body { font: 16px system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; color: #17202a; }
-    main { border: 1px solid #ccd1d1; border-radius: 12px; padding: 1.5rem; }
+    :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #0c111b; color: #eef2f8; }
+    body { max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }
+    main { border: 1px solid #263449; border-radius: 16px; padding: 1.5rem; background: #121b2a; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    .card { border: 1px solid #263449; border-radius: 10px; padding: 1rem; margin: 1rem 0; background: #0e1623; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .75rem; }
+    .muted { color: #a7b3c5; }
+    code { overflow-wrap: anywhere; color: #9ce5c0; }
     label { display: block; margin: 1rem 0 .4rem; }
     input { box-sizing: border-box; width: 100%; padding: .7rem; }
-    button { margin: .5rem .5rem .5rem 0; padding: .7rem 1rem; cursor: pointer; }
+    button { border: 0; border-radius: 7px; margin: .5rem .5rem .5rem 0; padding: .7rem 1rem; cursor: pointer; background: #23a878; color: #07130e; font-weight: 700; }
     #result { margin-top: 1rem; white-space: pre-wrap; }
-    #qrImage { display: block; max-width: 100%; margin: 1rem auto; }
+    #qrImage { display: block; max-width: min(100%, 22rem); margin: 1rem auto; background: white; padding: .5rem; border-radius: 8px; }
     #pairingCode { font-size: 1.5rem; font-weight: 700; letter-spacing: .15em; }
   </style>
 </head>
 <body>
   <main>
-    <h1>MYSTER BOT pairing</h1>
+    <header><h1>🐆 MYSTER BOT</h1><span id="connectionState">Checking connection…</span></header>
+    <p class="muted">Connection dashboard · WhatsApp multi-device</p>
+    <section id="dashboard" class="card" hidden>
+      <p>Session reference: <code id="sessionId"></code></p>
+      <div class="grid">
+        <div class="card">Messages <strong id="messageCount">0</strong></div>
+        <div class="card">Commands <strong id="commandCount">0</strong></div>
+        <div class="card">Uptime <strong id="uptime">0s</strong></div>
+        <div class="card">Reconnects <strong id="reconnectCount">0</strong></div>
+      </div>
+    </section>
     <form id="accessForm">
       <label for="token">Operator access token</label>
       <input id="token" type="password" autocomplete="current-password" required>
@@ -77,6 +101,8 @@ const pairingPage = `<!doctype html>
     const qrImage = document.getElementById("qrImage");
     const pairingCode = document.getElementById("pairingCode");
     const result = document.getElementById("result");
+    const dashboard = document.getElementById("dashboard");
+    const connectionState = document.getElementById("connectionState");
     let token = "";
     let activeMode = "";
     let displayedQrVersion = -1;
@@ -105,9 +131,16 @@ const pairingPage = `<!doctype html>
     async function waitForPairing() {
       try {
         const status = await request("/api/pairing/status");
+        dashboard.hidden = false;
+        connectionState.textContent = status.connectionState.replaceAll("-", " ");
+        document.getElementById("sessionId").textContent = status.sessionId;
+        document.getElementById("messageCount").textContent = status.stats.messages;
+        document.getElementById("commandCount").textContent = status.stats.commands;
+        document.getElementById("uptime").textContent = status.stats.uptime;
+        document.getElementById("reconnectCount").textContent = status.stats.reconnects;
         if (status.connected) {
           options.hidden = true;
-          result.textContent = "The bot is already connected to WhatsApp.";
+          if (activeMode !== "qr") result.textContent = "MYSTER BOT is connected and ready.";
         } else if (status.pairingCode) {
           options.hidden = true;
           pairingCode.textContent = status.pairingCode;
@@ -116,14 +149,17 @@ const pairingPage = `<!doctype html>
           result.textContent = "Enter this 8-character code in WhatsApp > Linked devices > Link with phone number.";
         } else if (status.ready) {
           options.hidden = false;
-          result.textContent = "";
+          if (activeMode !== "qr") result.textContent = "Choose a connection method.";
+        } else if (status.connectionState === "logged-out") {
+          options.hidden = true;
+          result.textContent = "WhatsApp logged out this session. Clear /data/auth and restart Railway to link again.";
         } else {
-          result.textContent = "Waiting for the bot to start pairing...";
-          window.setTimeout(waitForPairing, 2000);
+          if (activeMode !== "qr") result.textContent = "Waiting for a WhatsApp connection challenge...";
         }
       } catch (error) {
         result.textContent = error.message;
       }
+      if (token) window.setTimeout(waitForPairing, 3000);
     }
 
     async function refreshQr() {
@@ -133,6 +169,11 @@ const pairingPage = `<!doctype html>
         if (status.connected) {
           qrImage.hidden = true;
           result.textContent = "The bot is already connected to WhatsApp.";
+          return;
+        }
+        if (status.connectionState === "logged-out") {
+          qrImage.hidden = true;
+          result.textContent = "WhatsApp logged out this session. Clear /data/auth and restart Railway to link again.";
           return;
         }
         if (status.pairingCode) {
@@ -161,9 +202,11 @@ const pairingPage = `<!doctype html>
     accessForm.addEventListener("submit", async event => {
       event.preventDefault();
       token = tokenInput.value;
+      tokenInput.value = "";
       try {
         options.hidden = true;
         accessForm.hidden = true;
+        dashboard.hidden = false;
         await waitForPairing();
       } catch (error) {
         result.textContent = error.message;
@@ -225,7 +268,7 @@ function authorizePairing(req, res, next) {
   next();
 }
 
-app.get("/pair", (_req, res) => {
+app.get(["/pair", "/dashboard"], (_req, res) => {
   if (!config.pairingPageToken) {
     return res.status(404).send("Pairing page is not enabled.");
   }
@@ -238,11 +281,18 @@ app.get("/pair", (_req, res) => {
 });
 
 app.get("/api/pairing/status", authorizePairing, (_req, res) => {
+  const stats = store.getStats();
   res.set("Cache-Control", "no-store").json({
     ready: Boolean(pairingSession.qr && !pairingSession.connected && !pairingSession.pairingCodeRequested),
     connected: pairingSession.connected,
+    connectionState: pairingSession.connectionState,
     pairingCode: pairingSession.pairingCode,
-    qrVersion: pairingSession.qrVersion
+    qrVersion: pairingSession.qrVersion,
+    sessionId,
+    stats: {
+      ...stats,
+      uptime: `${Math.floor(stats.uptimeSeconds / 3600)}h ${Math.floor((stats.uptimeSeconds % 3600) / 60)}m`
+    }
   });
 });
 
@@ -273,6 +323,7 @@ app.post("/api/pairing/code", authorizePairing, async (req, res) => {
 
   const session = pairingSession;
   session.pairingCodeRequested = true;
+  session.connectionState = "awaiting-code";
   try {
     const code = await session.sock.requestPairingCode(phone);
     session.qr = null;
@@ -281,6 +332,7 @@ app.post("/api/pairing/code", authorizePairing, async (req, res) => {
     res.set("Cache-Control", "no-store").json({ code });
   } catch (error) {
     session.pairingCodeRequested = false;
+    session.connectionState = "awaiting-link";
     console.error("Pairing-code request failed:", error.message);
     res.status(500).json({ error: "Could not generate a pairing code. Wait a moment and try again." });
   }
@@ -293,13 +345,26 @@ app.get("/", (_req, res) => res.status(200).json({
 }));
 app.get("/health", (_req, res) => res.status(200).send("OK"));
 app.listen(config.port, () => {
-  console.log(`MYSTER BOT health server listening on port ${config.port}`);
+  console.log(`MYSTER BOT dashboard listening on port ${config.port}`);
 });
 
-const store = new BotStore(config.dataDir);
+function scheduleReconnect(delay) {
+  setTimeout(() => {
+    startBot().catch(error => {
+      console.error("Could not restart WhatsApp connection:", error.message);
+      store.reconnects += 1;
+      const retryDelay = Math.min(config.reconnectBaseMs * (store.reconnects + 1), 30000);
+      scheduleReconnect(retryDelay);
+    });
+  }, delay);
+}
 
 async function startBot() {
+  fs.mkdirSync(config.authDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(config.authDir, 0o700);
   const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
+  const credentialsFile = path.join(config.authDir, "creds.json");
+  if (fs.existsSync(credentialsFile)) fs.chmodSync(credentialsFile, 0o600);
   const { version } = await fetchLatestBaileysVersion();
 
   const sock = makeWASocket({
@@ -315,20 +380,30 @@ async function startBot() {
     sock,
     qr: null,
     connected: false,
+    connectionState: "connecting",
     pairingCodeRequested: false,
     pairingCode: null,
-    qrVersion: 0
+    qrVersion: 0,
+    reconnectScheduled: false
   };
   pairingSession = session;
 
-  sock.ev.on("creds.update", saveCreds);
-  registerHandlers(sock, store, config);
+  sock.ev.on("creds.update", async () => {
+    try {
+      await saveCreds();
+      if (fs.existsSync(credentialsFile)) fs.chmodSync(credentialsFile, 0o600);
+    } catch (error) {
+      console.error("Could not save WhatsApp credentials:", error.message);
+    }
+  });
+  registerHandlers(sock, store, config, pluginManager, sessionId);
 
   sock.ev.on("connection.update", async update => {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
       session.qr = qr;
+      session.connectionState = "awaiting-link";
       session.qrVersion = ++pairingQrVersion;
       console.log("WhatsApp login QR generated.");
       qrcode.generate(qr, { small: true });
@@ -337,19 +412,23 @@ async function startBot() {
     if (qr && config.pairingCode && config.ownerPhone &&
         !config.pairingPageToken && !session.pairingCodeRequested) {
       session.pairingCodeRequested = true;
+      session.connectionState = "awaiting-code";
       try {
         const code = await sock.requestPairingCode(config.ownerPhone);
         session.qr = null;
+        session.connectionState = "awaiting-code";
         session.pairingCode = code;
         console.log(`Pairing code: ${code}`);
       } catch (error) {
         session.pairingCodeRequested = false;
+        session.connectionState = "awaiting-link";
         console.error("Pairing-code request failed:", error.message);
       }
     }
 
     if (connection === "open") {
       session.connected = true;
+      session.connectionState = "connected";
       session.qr = null;
       global.mysterBotConnected = true;
       console.log("MYSTER BOT connected to WhatsApp.");
@@ -364,13 +443,17 @@ async function startBot() {
         statusCode !== DisconnectReason.loggedOut &&
         statusCode !== DisconnectReason.multideviceMismatch;
 
-      if (shouldReconnect) {
+      session.connectionState = shouldReconnect ? "reconnecting" : "logged-out";
+      if (shouldReconnect && !session.reconnectScheduled) {
+        session.reconnectScheduled = true;
         const delay = Math.min(config.reconnectBaseMs * (store.reconnects + 1), 30000);
         store.reconnects += 1;
         console.log(`Connection closed (${statusCode ?? "unknown"}). Reconnecting in ${delay}ms.`);
-        setTimeout(startBot, delay);
+        scheduleReconnect(delay);
       } else {
-        console.error("WhatsApp session ended. Delete the auth directory to relink.");
+        if (!shouldReconnect) {
+          console.error("WhatsApp session ended. Delete the auth directory to relink.");
+        }
       }
     }
   });

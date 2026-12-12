@@ -1,6 +1,6 @@
 # MYSTER BOT
 
-MYSTER BOT is a modular Node.js WhatsApp automation bot built with `@whiskeysockets/baileys`. It supports private and group chats, OpenAI-compatible AI replies, media searches, group administration, status handling, anti-delete handling, and Railway persistent storage.
+MYSTER BOT is a modular Node.js WhatsApp automation bot built with `@whiskeysockets/baileys`. It supports QR and pairing-code connection, a protected connection dashboard, persistent WhatsApp auth, AI replies, music/video downloads, group administration, status viewing/reactions, plugins, and owner statistics.
 
 ## Requirements
 
@@ -14,7 +14,7 @@ MYSTER BOT is a modular Node.js WhatsApp automation bot built with `@whiskeysock
 1. Push this repository to GitHub.
 2. Create a Railway project and choose **Deploy from GitHub Repo**.
 3. Select `MYSTERIOUSKHIDD/myster-bot`.
-4. In Railway, add a persistent volume and mount it at `/data`.
+4. In Railway, add a persistent volume and mount it at `/data`. WhatsApp auth is stored privately at `/data/auth`; the opaque session reference is stored at `/data/SESSION_ID`.
 5. Add the environment variables below.
 6. Deploy the project. The generated service domain provides `/health` and `/`.
 
@@ -30,7 +30,7 @@ Recommended volume mount path:
 /data
 ```
 
-Authentication is stored at `/data/auth`. The directory is created automatically and should remain on the persistent volume. Do not include it in Git.
+Authentication is stored at `/data/auth` with private directory/file permissions. The opaque `SESSION_ID` reference is generated once and saved at `/data/SESSION_ID`; it is not the authentication data and cannot restore a WhatsApp session. Both files/directories are created automatically and must remain on the persistent volume. Do not expose or commit `/data/auth`.
 
 ## Environment variables
 
@@ -67,12 +67,12 @@ Never add real API keys or passwords to Git. Configure secrets in the Railway Va
 ### Secure pairing page
 
 1. Set `PAIRING_PAGE_TOKEN` in Railway to a long, unique secret (for example, generate one with `openssl rand -hex 32`).
-2. Deploy and open `https://<your-service-domain>/pair`.
+2. Deploy and open `https://<your-service-domain>/dashboard` (or `/pair`).
 3. Enter the token, then choose **View / scan QR code** or **Get 8-character pairing code**. The QR refreshes automatically; for a pairing code, enter the WhatsApp number with its country code.
 4. On the phone for the bot account, open WhatsApp > **Linked devices** > **Link a device** to scan the QR code, or choose **Link with phone number** and enter the generated 8-character code.
 5. To link from the bot's public profile, add the `/pair` URL to its About text. The page still requires the operator token; do not put the token in the profile or share it publicly.
 
-The page can only pair the bot's single configured WhatsApp session. It is disabled unless `PAIRING_PAGE_TOKEN` is configured, and the token is required for pairing API requests. QR codes are printed in Railway logs. The pairing-page choice is manual, so it remains possible to choose either QR or code. Without the page, set `OWNER_NUMBER` and `PAIRING_CODE=true` to automatically generate and print a code in the logs. Treat the logs as credentials and restrict access to trusted operators.
+The dashboard can only pair the bot's single configured WhatsApp session. It is disabled unless `PAIRING_PAGE_TOKEN` is configured, and the token is required for dashboard and pairing API requests. The page shows live connection status, a protected session reference, message/command counts, uptime, and reconnects. QR codes are also printed in Railway logs. The pairing-page choice is manual, so it remains possible to choose either QR or code. Without the page, set `OWNER_NUMBER` and `PAIRING_CODE=true` to automatically generate and print a code in the logs. Treat the logs as credentials and restrict access to trusted operators.
 
 ### QR code login
 
@@ -102,17 +102,26 @@ If WhatsApp shows a mismatch or logged-out status, remove `/data/auth` or the au
 | `.ping` | Chat users | Connectivity test |
 | `.alive` | Chat users | Runtime status |
 | `.owner` | Chat users | Configured owner number |
+| `.stats` | Owner | Message/command counts, uptime, and reconnect count |
+| `.sessionid` | Owner, private chat only | Show the opaque session reference (not authentication credentials) |
+| `.plugins` / `.plugins reload` | Owner | List or reload trusted local plugin commands |
 | `.ai on` / `.ai off` | Owner | Toggle AI for the current chat |
-| `.play <name>` | Chat users | Search YouTube and send an audio result when under 20 MB |
-| `.video <name>` | Chat users | Search YouTube and send a video link |
+| `.play <name>` | Chat users | Search and send audio up to 20 MB |
+| `.video <name>` | Chat users | Search and send an MP4 video up to 20 MB |
 | `.groupinfo` | Chat users | Group name, member count, and description |
+| `.lock` / `.unlock` | Owner or group admin | Lock/unlock group settings when the bot is an admin |
 | `.welcome on` / `.welcome off` | Owner or group admin | Toggle welcome/goodbye messages |
 | `.antilink on` / `.antilink off` | Owner or group admin | Toggle anti-link protection |
 | `.kick @user` | Owner or group admin | Remove mentioned users |
 | `.promote @user` | Owner or group admin | Promote mentioned users |
 | `.demote @user` | Owner or group admin | Demote mentioned users |
-| `.savestatus` | Chat users | Report the latest locally saved status file |
-| `.status` | Chat users | Status-feature support information |
+| `.savestatus` | Owner, private chat only | Report the latest locally saved status file |
+| `.status` | Owner, private chat only | View the latest received and saved status |
+| `.statusreact <emoji>` | Owner, private chat only | React to the latest received status |
+
+### Plugins
+
+Trusted command plugins are loaded from `src/plugins/*.js`. Each module exports a display `name`, a `commands` array (without the dot), and an async `execute(context)` function. The context includes `sock`, `store`, `config`, `message`, `jid`, `sender`, `command`, `args`, `query`, and `owner`. Add or update a plugin in the repository and restart the service, or ask the owner to run `.plugins reload`. Only install code you trust; a plugin runs with the bot process's permissions.
 
 ## AI providers
 
@@ -120,12 +129,13 @@ The AI integration uses a standard OpenAI-compatible `chat/completions` JSON end
 
 ## Media and copyright
 
-`.play` and `.video` search public YouTube results. `.play` sends downloaded audio only when it is available and below the 20 MB limit. `.video` sends a link rather than bypassing platform controls. This bot does not pirate or redistribute content. Users and operators must follow YouTube and WhatsApp terms, applicable copyright law, and provider usage policies.
+`.play` and `.video` search public YouTube results and send media only when a compatible format is available below the 20 MB limit. This bot does not bypass platform access controls. Use downloads only for content you are authorized to save, and follow YouTube/WhatsApp terms and applicable copyright law.
 
 ## Status, anti-delete, and call limitations
 
 - Baileys can receive status and message-update events, but WhatsApp privacy settings and account capabilities determine whether media or delete metadata is delivered.
-- MYSTER BOT saves eligible received status media under `/data/status` and eligible deleted text under `/data/deleted`.
+- MYSTER BOT saves up to 50 eligible received status media files under `/data/status`; owner-only private-chat commands `.status` and `.statusreact` view/react to the latest status when WhatsApp permits it, so status media is not relayed to public chats.
+- Eligible deleted text is stored under `/data/deleted`.
 - Baileys is not a complete replacement for WhatsApp Business calling. Incoming calls can be rejected and a text response can be sent where the library exposes the call event.
 - MYSTER BOT cannot claim to answer or establish WhatsApp voice/video calls automatically. WhatsApp may block call rejection or response behavior depending on account and protocol updates.
 
