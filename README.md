@@ -44,7 +44,8 @@ Authentication is stored at `/data/auth`. The directory is created automatically
 | `AI_SYSTEM_PROMPT` | No | MYSTER BOT prompt | Custom AI system prompt |
 | `AI_ENABLED` | No | `true` | Default AI state for chats |
 | `PUBLIC_MODE` | No | `true` | `true` allows normal users; `false` restricts the bot to owners |
-| `PAIRING_CODE` | No | `false` | Request a pairing code during login |
+| `PAIRING_CODE` | No | `false` | Legacy: request a pairing code automatically when `PAIRING_PAGE_TOKEN` is not set |
+| `PAIRING_PAGE_TOKEN` | No | empty | Secret token protecting the QR/pairing page at `/pair`; required to enable it |
 | `PORT` | Railway sets this | `3000` | HTTP health-server port |
 | `DATA_DIR` | No | `/data` | Persistent application directory |
 | `AUTH_DIR` | No | `/data/auth` | WhatsApp auth storage |
@@ -63,9 +64,19 @@ Never add real API keys or passwords to Git. Configure secrets in the Railway Va
 
 ## Connect on Android
 
+### Secure pairing page
+
+1. Set `PAIRING_PAGE_TOKEN` in Railway to a long, unique secret (for example, generate one with `openssl rand -hex 32`).
+2. Deploy and open `https://<your-service-domain>/pair`.
+3. Enter the token, then choose **Scan QR code** or **Generate pairing code**. For a pairing code, enter the WhatsApp number with its country code.
+4. On the phone for the bot account, open WhatsApp > **Linked devices** > **Link a device** to scan the QR code, or choose **Link with phone number** and enter the generated code.
+5. To link from the bot's public profile, add the `/pair` URL to its About text. The page still requires the operator token; do not put the token in the profile or share it publicly.
+
+The page can only pair the bot's single configured WhatsApp session. It is disabled unless `PAIRING_PAGE_TOKEN` is configured, and the token is required for pairing API requests. QR codes and pairing codes are also printed in Railway logs; treat those logs as credentials and restrict access to trusted operators.
+
 ### QR code login
 
-1. Set `PAIRING_CODE=false` and deploy.
+1. Leave `PAIRING_PAGE_TOKEN` empty and set `PAIRING_CODE=false`.
 2. Open Railway logs and wait for the QR code.
 3. On your Android phone, open WhatsApp.
 4. Tap **Menu > Linked devices > Link a device**.
@@ -75,7 +86,7 @@ Never add real API keys or passwords to Git. Configure secrets in the Railway Va
 ### Pairing-code login
 
 1. Set `OWNER_NUMBER` to the Android account's international number without `+` or separators.
-2. Set `PAIRING_CODE=true`.
+2. Leave `PAIRING_PAGE_TOKEN` empty and set `PAIRING_CODE=true`.
 3. Deploy and open Railway logs.
 4. When a pairing code appears, on your Android phone open WhatsApp.
 5. Tap **Menu > Linked devices > Link a device > Link with phone number**.

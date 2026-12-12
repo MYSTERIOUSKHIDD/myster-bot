@@ -30,6 +30,7 @@ module.exports = {
   aiSystemPrompt: process.env.AI_SYSTEM_PROMPT ||
     "You are MYSTER BOT, a helpful, concise, friendly WhatsApp assistant.",
   pairingCode: (process.env.PAIRING_CODE || "false").toLowerCase() === "true",
+  pairingPageToken: process.env.PAIRING_PAGE_TOKEN || "",
   port: Number(process.env.PORT || 3000),
   dataDir,
   authDir,
